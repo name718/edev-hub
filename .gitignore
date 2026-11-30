@@ -1,2 +1,9 @@
 skills/*
 build/*
+
+*.o
+*.d
+*.sock
+*.pid
+*.log
+.DS_Store
