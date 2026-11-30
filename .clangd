@@ -1,0 +1,11 @@
+CompileFlags:
+  Add:
+    - -std=c11
+    - -I/Users/didi/Desktop/my-project/edev-hub/include
+    - -Wall
+    - -Wextra
+---
+If:
+  PathMatch: .*\.h$
+CompileFlags:
+  Add: [-xc-header]
