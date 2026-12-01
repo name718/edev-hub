@@ -5,15 +5,21 @@ CFLAGS = -std=c11 -Wall -Wextra -Werror -Iinclude -g -fsanitize=address
 # 声明伪目标（它们是命令名，不是磁盘上的文件）
 .PHONY: test clean
 
-# 1. 如何编译出 build/test_smoke
+# 1. 编译 test_smoke
 build/test_smoke: tests/test_smoke.c include/edev_common.h
 	mkdir -p build
 	$(CC) $(CFLAGS) tests/test_smoke.c -o build/test_smoke
 
-# 2. 敲 make test 时，先确保 build/test_smoke 编译好，再运行它
-test: build/test_smoke
-	./build/test_smoke
+# 2. 编译 test_ringbuf（需要把 ringbuf.c 一起编进去）
+build/test_ringbuf: tests/test_ringbuf.c src/core/ringbuf.c include/edev_ringbuf.h include/edev_common.h
+	mkdir -p build
+	$(CC) $(CFLAGS) tests/test_ringbuf.c src/core/ringbuf.c -o build/test_ringbuf
 
-# 3. 敲 make clean 时，删掉编译产物
+# 3. 敲 make test 时，编译并运行所有测试
+test: build/test_smoke build/test_ringbuf
+	./build/test_smoke
+	./build/test_ringbuf
+
+# 4. 敲 make clean 时，删掉编译产物
 clean:
 	rm -rf build
