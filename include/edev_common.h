@@ -7,7 +7,12 @@
 #include <sys/types.h>
 
 // 定义常用宏
+#if defined(__APPLE__) && defined(__aarch64__)
+#define EDEV_CACHELINE_SIZE 128
+#else
 #define EDEV_CACHELINE_SIZE 64
+#endif
+
 #define EDEV_UNUSED(x) ((void)(x))
 #define EDEV_ARRAY_SIZE(arr) (sizeof(arr) / sizeof((arr)[0]))
 #define EDEV_IS_POW2(x) (((x) != 0) && (((x) & ((x) - 1)) == 0))

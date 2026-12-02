@@ -3,7 +3,7 @@
 #include <assert.h>
 #include "edev_common.h"
 
-EDEV_STATIC_ASSERT(EDEV_CACHELINE_SIZE == 64, "cacheline must be 64 bytes");
+EDEV_STATIC_ASSERT(EDEV_IS_POW2(EDEV_CACHELINE_SIZE), "cacheline must be 64 bytes");
 
 int main(void)
 {

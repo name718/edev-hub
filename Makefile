@@ -1,6 +1,6 @@
 # 编译器和编译选项
 CC     = clang
-CFLAGS = -std=c11 -Wall -Wextra -Werror -Iinclude -g -fsanitize=address
+CFLAGS = -std=c11 -Wall -Wextra -Werror -Iinclude -g -pthread -fsanitize=address
 
 # 声明伪目标（它们是命令名，不是磁盘上的文件）
 .PHONY: test clean

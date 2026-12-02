@@ -18,8 +18,8 @@ typedef struct {
     uint8_t *buf;       // 外部传入的数据缓冲区指针
     uint32_t cap;       // 缓冲区总容量（必须为 2 的幂次）
     uint32_t mask;      // 位运算掩码（cap - 1）
-    atomic_size_t head; // 读游标（仅消费者更新）
-    atomic_size_t tail; // 写游标（仅生产者更新）
+    _Alignas(EDEV_CACHELINE_SIZE) atomic_size_t head; // 读游标（仅消费者更新）
+    _Alignas(EDEV_CACHELINE_SIZE)atomic_size_t tail; // 写游标（仅生产者更新）
 } edev_ringbuf_t;
 
 /**
