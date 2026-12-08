@@ -1,0 +1,27 @@
+include/edev_log.h
+  s_05f04ba0a74d16::t_0ca0aa2de108c6 4-5,13-16,19-21,29-31,36-39
+src/core/async_log.c
+  s_05f04ba0a74d16::t_caf4f576750473 6,19,32,38-39,50-135,160-167,185-192,250,258,263,275-282,284-291,294-307,309-312
+Makefile
+  s_05f04ba0a74d16::t_3f1a15d0da57e5 6,23,28-30,32,36-39
+docs/笔记/第七天.md
+  s_05f04ba0a74d16::t_37502c74420de1 1-76
+tests/test_async_log.c
+  s_05f04ba0a74d16::t_b80acf9ec5165b 1-276
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8-2612081211.86",
+  "base_commit_sha": "bc158a8846206f77390fad3f4e06aec9015944c3",
+  "prompts": {},
+  "sessions": {
+    "s_05f04ba0a74d16": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25559-8865-74b3-8587-281ff83ca6b9",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "majuntao <majuntao_v@didiglobal.com>"
+    }
+  }
+}
