@@ -20,12 +20,17 @@ build/test_proto: tests/test_proto.c src/core/proto.c include/edev_proto.h inclu
 	mkdir -p build
 	$(CC) $(CFLAGS) tests/test_proto.c src/core/proto.c -o build/test_proto
 
-# 4. 敲 make test 时，编译并运行所有测试
-test: build/test_smoke build/test_ringbuf build/test_proto
+# 4. 编译 Day 6 日志前端
+build/async_log.o: src/core/async_log.c include/edev_log.h include/edev_common.h
+	mkdir -p build
+	$(CC) $(CFLAGS) -c src/core/async_log.c -o build/async_log.o
+
+# 5. 敲 make test 时，编译模块并运行所有测试
+test: build/test_smoke build/test_ringbuf build/test_proto build/async_log.o
 	./build/test_smoke
 	./build/test_ringbuf
 	./build/test_proto
 
-# 5. 敲 make clean 时，删掉编译产物
+# 6. 敲 make clean 时，删掉编译产物
 clean:
 	rm -rf build
