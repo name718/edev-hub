@@ -64,4 +64,36 @@ uint16_t edev_crc16_ccitt(const uint8_t *data, size_t len);
  */
 ssize_t edev_proto_encode(const edev_frame_t *frame, uint8_t *out, size_t out_cap);
 
+/**
+ * @brief 收到一帧通过 CRC 校验的数据时调用
+ * @note frame 仅在回调期间有效。需要在回调结束后使用时，请复制所需字段和载荷。
+ */
+typedef void (*edev_frame_cb_t)(const edev_frame_t *frame, void *user_data);
+
+/** @brief 字节流解析状态。每条独立字节流使用一个实例。 */
+typedef struct {
+    int      state;                       /* 当前阶段：找帧头、读帧头或读帧体 */
+    uint8_t  buf[EDEV_PROTO_MAX_FRAME];    /* 本次尚未处理完的字节 */
+    size_t   pos;                         /* 缓冲区已存的字节数 */
+    size_t   expected;                    /* 帧头检查通过后的整帧长度，未知时为 0 */
+    uint64_t ok_frames;                   /* 通过 CRC 校验的帧数 */
+    uint64_t crc_errors;                  /* 完整候选帧的 CRC 校验失败次数 */
+    uint64_t sync_drops;                  /* 寻找有效帧时实际跳过的字节数 */
+} edev_parser_t;
+
+/** @brief 初始化解析器并清零统计，开始处理一条新字节流。 */
+void edev_parser_init(edev_parser_t *p);
+
+/**
+ * @brief 按接收顺序喂入字节，保留半包并对每个有效帧同步调用回调
+ * @param p 已初始化的解析器
+ * @param data 本次收到的字节
+ * @param len 本次收到的字节数，传入 0 时不改变解析状态
+ * @param cb 收帧回调，传入 NULL 时仍解析和统计
+ * @param user_data 回调收到的自定义上下文
+ * @note 回调中请勿重新调用同一个解析器的 init 或 feed。
+ */
+void edev_parser_feed(edev_parser_t *p, const uint8_t *data, size_t len,
+                      edev_frame_cb_t cb, void *user_data);
+
 #endif /* EDEV_PROTO_H */

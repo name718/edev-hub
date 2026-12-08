@@ -23,6 +23,18 @@ static inline void put_be32(uint8_t *dst, uint32_t val)
     dst[3] = (uint8_t)(val & 0xFFU);
 }
 
+/* 按字节读取大端整数，字节数组起始地址无需按整数宽度对齐。 */
+static inline uint16_t get_be16(const uint8_t *src)
+{
+    return (uint16_t)(((uint16_t)src[0] << 8) | src[1]);
+}
+
+static inline uint32_t get_be32(const uint8_t *src)
+{
+    return ((uint32_t)src[0] << 24) | ((uint32_t)src[1] << 16) |
+           ((uint32_t)src[2] << 8) | src[3];
+}
+
 /**
  * @brief 计算 CRC16-CCITT 校验值（多项式 0x1021，初值 0xFFFF，无反转）
  *
@@ -98,4 +110,126 @@ ssize_t edev_proto_encode(const edev_frame_t *frame, uint8_t *out, size_t out_ca
     put_be16(out + body_end, crc);
 
     return (ssize_t)total_len;
+}
+
+enum {
+    WAIT_MAGIC0,
+    WAIT_MAGIC1,
+    READ_HDR,
+    READ_BODY_CRC,
+};
+
+void edev_parser_init(edev_parser_t *p)
+{
+    if (p != NULL) {
+        *p = (edev_parser_t){.state = WAIT_MAGIC0};
+    }
+}
+
+static void parser_drain(edev_parser_t *p, edev_frame_cb_t cb, void *user_data)
+{
+    /* start 指向当前候选帧。处理完本批后统一搬移未完成的字节。 */
+    size_t start = 0;
+    while (start < p->pos) {
+        const uint8_t *bytes = p->buf + start;
+        size_t available = p->pos - start;
+
+        switch (p->state) {
+        case WAIT_MAGIC0:
+            if (bytes[0] == EDEV_PROTO_MAGIC0) {
+                p->state = WAIT_MAGIC1;
+            } else {
+                ++start;
+                ++p->sync_drops;
+            }
+            break;
+
+        case WAIT_MAGIC1:
+            if (available < 2) {
+                goto keep_partial;
+            }
+            if (bytes[1] == EDEV_PROTO_MAGIC1) {
+                p->state = READ_HDR;
+            } else {
+                /* 遇到 ED ED 01 时，只跳过第一个 ED，第二个仍可能是帧头。 */
+                ++start;
+                ++p->sync_drops;
+                p->state = WAIT_MAGIC0;
+            }
+            break;
+
+        case READ_HDR: {
+            if (available < EDEV_PROTO_HDR_LEN) {
+                goto keep_partial;
+            }
+            uint16_t payload_len = get_be16(bytes + 8);
+            if (bytes[2] != EDEV_PROTO_VERSION || payload_len > EDEV_PROTO_MAX_PAYLOAD) {
+                /* 候选帧头无效，从它的第二个字节继续找起点。 */
+                ++start;
+                ++p->sync_drops;
+                p->state = WAIT_MAGIC0;
+                break;
+            }
+            p->expected = EDEV_PROTO_HDR_LEN + (size_t)payload_len + EDEV_PROTO_CRC_LEN;
+            p->state = READ_BODY_CRC;
+            break;
+        }
+
+        case READ_BODY_CRC: {
+            if (available < p->expected) {
+                goto keep_partial;
+            }
+            size_t body_end = p->expected - EDEV_PROTO_CRC_LEN;
+            if (edev_crc16_ccitt(bytes, body_end) == get_be16(bytes + body_end)) {
+                ++p->ok_frames;
+                start += p->expected;
+                if (cb != NULL) {
+                    edev_frame_t frame = {
+                        .version = bytes[2],
+                        .type = bytes[3],
+                        .seq = get_be32(bytes + 4),
+                        .len = get_be16(bytes + 8),
+                    };
+                    memcpy(frame.payload, bytes + EDEV_PROTO_HDR_LEN, frame.len);
+                    cb(&frame, user_data);
+                }
+            } else {
+                /* 坏帧可能已经吞进下一帧的 ED，从候选起点后一字节重扫。 */
+                ++p->crc_errors;
+                ++start;
+                ++p->sync_drops;
+            }
+            p->expected = 0;
+            p->state = WAIT_MAGIC0;
+            break;
+        }
+        }
+    }
+
+keep_partial:
+    if (start != 0) {
+        p->pos -= start;
+        memmove(p->buf, p->buf + start, p->pos);
+    }
+}
+
+void edev_parser_feed(edev_parser_t *p, const uint8_t *data, size_t len,
+                      edev_frame_cb_t cb, void *user_data)
+{
+    if (p == NULL || data == NULL) {
+        return;
+    }
+
+    /* 一次输入可以超过缓冲区容量。先处理已缓冲的数据，再继续拷贝。 */
+    while (len > 0) {
+        size_t count = sizeof(p->buf) - p->pos;
+        if (count > len) {
+            count = len;
+        }
+        memcpy(p->buf + p->pos, data, count);
+        p->pos += count;
+        parser_drain(p, cb, user_data);
+        data += count;
+        len -= count;
+    }
 }
