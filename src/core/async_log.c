@@ -3,6 +3,7 @@
 #include "edev_log.h"
 #include "edev_common.h"
 
+#include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
 #include <stdarg.h>
@@ -15,6 +16,7 @@
 enum {
     LOG_BUFFER_CAP = 64 * 1024,
     LOG_LINE_CAP = 1024,
+    LOG_FLUSH_INTERVAL_SEC = 1,
 };
 
 EDEV_STATIC_ASSERT(LOG_LINE_CAP <= LOG_BUFFER_CAP, "单行日志必须能放入空缓冲区");
@@ -27,12 +29,14 @@ typedef struct {
 static struct {
     pthread_mutex_t mutex;
     pthread_cond_t  ready;
+    pthread_t       worker;
     int             fd;
     log_buffer_t    buffers[2];
     log_buffer_t    *front;         /* 业务线程当前追加日志的缓冲区 */
     log_buffer_t    *back;          /* 空闲，或已交给后台处理的缓冲区 */
     bool            back_ready;     /* 后台处理完成之前，业务线程不能复用 back */
-    uint64_t        dropped_lines;
+    bool            stopping;       /* 开始关闭后禁止新的日志入队 */
+    edev_log_stats_t stats;
 } g_log = {
     .mutex = PTHREAD_MUTEX_INITIALIZER,
     .ready = PTHREAD_COND_INITIALIZER,
@@ -42,6 +46,92 @@ static struct {
 /* 级别独立于缓冲状态，低级别日志无需抢锁。 */
 static _Atomic(edev_log_level_t) g_level = EDEV_LOG_INFO;
 static const char *const level_names[] = {"DEBUG", "INFO", "WARN", "ERROR"};
+
+/* 调用方持锁，且 back 已空闲。只交换角色，不搬运日志字节。 */
+static void handoff_front(void)
+{
+    log_buffer_t *available = g_log.back;
+    g_log.back = g_log.front;
+    g_log.front = available;
+    g_log.back_ready = true;
+}
+
+static int write_batch(int fd, const log_buffer_t *batch, size_t *written)
+{
+    while (*written < batch->used) {
+        ssize_t count = write(fd, batch->data + *written, batch->used - *written);
+        if (count > 0) {
+            *written += (size_t)count;
+        } else if (count == 0) {
+            return EIO;
+        } else if (errno != EINTR) {
+            return errno;
+        }
+        /* 短写推进偏移，被信号中断则重试当前还没写入的部分。 */
+    }
+    return 0;
+}
+
+/* 使用同一个绝对截止时间，虚假唤醒不重新计时。重试也有间隔，避免磁盘错误时空转。 */
+static void wait_for_batch(bool retrying)
+{
+    struct timespec deadline;
+    if (clock_gettime(CLOCK_REALTIME, &deadline) != 0) {
+        return;
+    }
+    deadline.tv_sec += LOG_FLUSH_INTERVAL_SEC;
+    while (!g_log.stopping && (retrying || !g_log.back_ready)) {
+        if (pthread_cond_timedwait(&g_log.ready, &g_log.mutex, &deadline) != 0) {
+            break;
+        }
+    }
+}
+
+static void *log_worker(void *unused)
+{
+    EDEV_UNUSED(unused);
+    pthread_mutex_lock(&g_log.mutex);
+    int fd = g_log.fd;
+    size_t written = 0;
+    int error = 0;
+    for (;;) {
+        if (!g_log.stopping && (!g_log.back_ready || error != 0)) {
+            wait_for_batch(error != 0);
+        }
+
+        if (!g_log.back_ready) {
+            if (g_log.front->used == 0) {
+                if (g_log.stopping) {
+                    break;
+                }
+                continue;
+            }
+            /* 定时或退出时主动交接，未填满的 front 也要写入。 */
+            handoff_front();
+        }
+
+        log_buffer_t *batch = g_log.back;
+        /* back_ready 保证这批数据归后台独占。写文件时让出锁，前端可继续追加。 */
+        pthread_mutex_unlock(&g_log.mutex);
+        error = write_batch(fd, batch, &written);
+        pthread_mutex_lock(&g_log.mutex);
+
+        if (error != 0) {
+            g_log.stats.io_error = error;
+            /* 运行时保留批次和偏移，等待重试。关闭时遇到持续错误则结束并保留错误码。 */
+            if (g_log.stopping) {
+                break;
+            }
+            continue;
+        }
+
+        batch->used = 0;
+        g_log.back_ready = false;
+        written = 0;
+    }
+    pthread_mutex_unlock(&g_log.mutex);
+    return NULL;
+}
 
 int edev_log_init(const char *file_path, edev_log_level_t level)
 {
@@ -67,7 +157,14 @@ int edev_log_init(const char *file_path, edev_log_level_t level)
     g_log.front->used = 0;
     g_log.back->used = 0;
     g_log.back_ready = false;
-    g_log.dropped_lines = 0;
+    g_log.stopping = false;
+    if (pthread_create(&g_log.worker, NULL, log_worker, NULL) != 0) {
+        g_log.fd = -1;
+        close(fd);
+        pthread_mutex_unlock(&g_log.mutex);
+        return EDEV_ERR_IO;
+    }
+    g_log.stats = (edev_log_stats_t){0};
     atomic_store_explicit(&g_level, level, memory_order_relaxed);
     pthread_mutex_unlock(&g_log.mutex);
     return EDEV_OK;
@@ -83,6 +180,14 @@ void edev_log_set_level(edev_log_level_t level)
 edev_log_level_t edev_log_get_level(void)
 {
     return atomic_load_explicit(&g_level, memory_order_relaxed);
+}
+
+edev_log_stats_t edev_log_get_stats(void)
+{
+    pthread_mutex_lock(&g_log.mutex);
+    edev_log_stats_t stats = g_log.stats;
+    pthread_mutex_unlock(&g_log.mutex);
+    return stats;
 }
 
 static size_t format_line(char *out, edev_log_level_t level, const char *file, int line,
@@ -142,7 +247,7 @@ void edev_log_write(edev_log_level_t level, const char *file, int line, const ch
     }
 
     pthread_mutex_lock(&g_log.mutex);
-    if (g_log.fd < 0) {
+    if (g_log.fd < 0 || g_log.stopping) {
         pthread_mutex_unlock(&g_log.mutex);
         return;
     }
@@ -150,17 +255,12 @@ void edev_log_write(edev_log_level_t level, const char *file, int line, const ch
     if (len > sizeof(g_log.front->data) - g_log.front->used) {
         if (g_log.back_ready) {
             /* 后台仍占用旧缓冲，当前日志整条丢弃，已入队内容保留。 */
-            ++g_log.dropped_lines;
+            ++g_log.stats.dropped_lines;
             pthread_mutex_unlock(&g_log.mutex);
             return;
         }
 
-        /* 只交换缓冲区指针，日志字节留在原地。 */
-        log_buffer_t *available = g_log.back;
-        g_log.back = g_log.front;
-        g_log.front = available;
-        g_log.front->used = 0;
-        g_log.back_ready = true;
+        handoff_front();
         pthread_cond_signal(&g_log.ready);
     }
 
@@ -172,12 +272,42 @@ void edev_log_write(edev_log_level_t level, const char *file, int line, const ch
 void edev_log_shutdown(void)
 {
     pthread_mutex_lock(&g_log.mutex);
+    if (g_log.stopping) {
+        /* 并发关闭时，只有发起关闭的线程负责 join 和关闭文件。 */
+        while (g_log.stopping) {
+            pthread_cond_wait(&g_log.ready, &g_log.mutex);
+        }
+        pthread_mutex_unlock(&g_log.mutex);
+        return;
+    }
     int fd = g_log.fd;
-    g_log.fd = -1;
+    if (fd < 0) {
+        pthread_mutex_unlock(&g_log.mutex);
+        return;
+    }
+
+    pthread_t worker = g_log.worker;
+    g_log.stopping = true;
+    pthread_cond_broadcast(&g_log.ready);
     pthread_mutex_unlock(&g_log.mutex);
 
-    /* Day 7 的后台线程接入后，关闭前需要先刷完两块缓冲。 */
-    if (fd >= 0) {
-        close(fd);
+    /* 等后台排空缓冲并退出，再同步和关闭文件。等待期间不占用日志锁。 */
+    pthread_join(worker, NULL);
+    int result;
+    do {
+        result = fsync(fd);
+    } while (result < 0 && errno == EINTR);
+    int error = result < 0 ? errno : 0;
+    if (close(fd) < 0 && error == 0) {
+        error = errno;
     }
+
+    pthread_mutex_lock(&g_log.mutex);
+    if (error != 0) {
+        g_log.stats.io_error = error;
+    }
+    g_log.fd = -1;
+    g_log.stopping = false;
+    pthread_cond_broadcast(&g_log.ready);
+    pthread_mutex_unlock(&g_log.mutex);
 }
