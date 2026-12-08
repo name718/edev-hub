@@ -1,0 +1,27 @@
+tests/test_proto.c
+  s_273aff5e5f6a12::t_da87bcde22b25e 101-319,326-333
+docs/笔记/第四天.md
+  s_273aff5e5f6a12::t_99217adf516753 59-70
+docs/笔记/第五天.md
+  s_273aff5e5f6a12::t_d26d3160600a8c 1-80
+include/edev_proto.h
+  s_273aff5e5f6a12::t_eabe1a9b99f932 67-98
+src/core/proto.c
+  s_273aff5e5f6a12::t_7c462418035777 26-37,114-234
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8-2612081211.86",
+  "base_commit_sha": "3a597510902219f3c5ce30d4c098399614b7f67f",
+  "prompts": {},
+  "sessions": {
+    "s_273aff5e5f6a12": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2545c-9fdf-7521-89a5-6ca2393a50c1",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "majuntao <majuntao_v@didiglobal.com>"
+    }
+  }
+}
